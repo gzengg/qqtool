@@ -1,0 +1,3 @@
+# requirements.txt —— 后端（开发态）依赖；打包后已内置到 qqtool-backend.exe
+mutagen>=1.47
+requests>=2.31

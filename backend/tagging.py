@@ -34,100 +34,82 @@ def _labels(values: list[str] | None) -> str:
     return "/".join(values)
 
 
+def _want(options: dict) -> tuple[bool, bool]:
+    return bool(options.get("cover", True)), bool(options.get("lyrics", True))
+
+
+def _run_fetch(path: Path, options: dict, apply: bool) -> dict:
+    cover, lyrics = _want(options)
+    return fm.process(path, apply, cover, lyrics, options.get("source", "auto"))
+
+
+def _sync_label(cand: dict) -> str:
+    detail = cand["detail"]
+    return f"{detail.get('name') or cand.get('name')} / {cand['singer_joined']}"
+
+
+def _step_normalize(path: Path, apply: bool, journal_path: Path | None) -> tuple[list[str], str, str]:
+    """规范化：返回 (改动摘要, 匹配来源(空), 说明)。"""
+    add, drop, unresolved = nz.plan(path)
+    summary = [f"{name}: {values[0] if len(values) == 1 else values!r}" for name, values in add.items()]
+    summary += [f"- {name}" for name in drop]
+    note = "无法确定 " + ", ".join(unresolved) if unresolved else ""
+
+    if apply and (add or drop):
+        keys = nz.writer_keys(path, add, drop)
+        before = nz.snapshot(path, keys)
+        _journal(journal_path, {"stage": "normalize", "path": str(path), "kind": path.suffix.lower()[1:],
+                                "touched": keys, "before": before})
+        if path.suffix.lower() == ".flac":
+            nz.apply_flac(path, add, drop)
+        else:
+            nz.apply_id3(path, add, drop)
+    return summary, "", note
+
+
+def _step_sync(path: Path, apply: bool, journal_path: Path | None) -> tuple[list[str], str, str]:
+    planned = sy.plan(path)
+    if not planned:
+        return [], "", ""
+    changes, cand, before = planned
+    if apply:
+        _journal(journal_path, {"stage": "sync", "path": str(path),
+                                "kind": path.suffix.lower()[1:], "before": before})
+        sy.write_tags(path, changes)
+    summary = [f"{field}: {_labels(before.get(field))} → {_labels(values)}" for field, values in changes.items()]
+    return summary, _sync_label(cand), ""
+
+
+def _tag_item(path: Path, options: dict, apply: bool, journal_path: Path | None) -> dict:
+    """预览与写入共用一条流程：预览只跳过落盘，摘要与匹配完全相同。"""
+    res = {"summary": [], "match": "", "note": ""}
+    for step in _steps(options):
+        if step == "normalize":
+            summary, match, note = _step_normalize(path, apply, journal_path)
+        elif step == "sync":
+            summary, match, note = _step_sync(path, apply, journal_path)
+        else:
+            report = _run_fetch(path, options, apply)
+            summary = list(report["added"])
+            match = report["match"]
+            note = report["reason"] if report["reason"] and not report["added"] else ""
+            if apply and report["added"]:
+                _journal(journal_path, {"stage": "fetch", "path": str(path),
+                                        "added": report["added"], "album_before": report["album_before"]})
+        res["summary"] += summary
+        res["match"] = res["match"] or match
+        res["note"] = res["note"] or note
+    return res
+
+
 def preview(path: Path, options: dict) -> dict:
     """只读预演：返回 {summary: [将改动], match: 匹配来源, note: 说明}。"""
-    res = {"summary": [], "match": "", "note": ""}
-    steps = _steps(options)
-
-    if "normalize" in steps:
-        add, drop, unresolved = nz.plan(path)
-        for name, values in add.items():
-            res["summary"].append(f"{name}: {values[0] if len(values) == 1 else values!r}")
-        for name in drop:
-            res["summary"].append(f"- {name}")
-        if unresolved:
-            res["note"] = "无法确定 " + ", ".join(unresolved)
-
-    if "fetch" in steps:
-        report = fm.process(
-            path,
-            False,
-            bool(options.get("cover", True)),
-            bool(options.get("lyrics", True)),
-            options.get("source", "auto"),
-        )
-        res["summary"] += report["added"]
-        if report["match"]:
-            res["match"] = report["match"]
-        if report["reason"] and not report["added"]:
-            res["note"] = report["reason"]
-
-    if "sync" in steps:
-        planned = sy.plan(path)
-        if planned:
-            changes, cand, before = planned
-            for field, values in changes.items():
-                res["summary"].append(f"{field}: {_labels(before.get(field))} → {_labels(values)}")
-            detail = cand["detail"]
-            res["match"] = res["match"] or f"{detail.get('name') or cand.get('name')} / {cand['singer_joined']}"
-
-    return res
+    return _tag_item(path, options, False, None)
 
 
 def apply_item(path: Path, options: dict, journal_path: Path) -> dict:
     """真正写盘，每个阶段写一条 journal，供回滚。"""
-    res = {"summary": [], "match": "", "note": ""}
-    steps = _steps(options)
-    kind = path.suffix.lower()[1:]
-    is_flac = path.suffix.lower() == ".flac"
-
-    if "normalize" in steps:
-        add, drop, unresolved = nz.plan(path)
-        if unresolved:
-            res["note"] = "无法确定 " + ", ".join(unresolved)
-        if add or drop:
-            keys = nz.writer_keys(path, add, drop)
-            before = nz.snapshot(path, keys)
-            _journal(journal_path, {"stage": "normalize", "path": str(path), "kind": kind,
-                                    "touched": keys, "before": before})
-            if is_flac:
-                nz.apply_flac(path, add, drop)
-            else:
-                nz.apply_id3(path, add, drop)
-            for name, values in add.items():
-                res["summary"].append(f"{name}: {values[0] if len(values) == 1 else values!r}")
-            for name in drop:
-                res["summary"].append(f"- {name}")
-
-    if "fetch" in steps:
-        report = fm.process(
-            path,
-            True,
-            bool(options.get("cover", True)),
-            bool(options.get("lyrics", True)),
-            options.get("source", "auto"),
-        )
-        res["summary"] += report["added"]
-        if report["match"]:
-            res["match"] = report["match"]
-        if report["reason"] and not report["added"]:
-            res["note"] = report["reason"]
-        if report["added"]:
-            _journal(journal_path, {"stage": "fetch", "path": str(path),
-                                    "added": report["added"], "album_before": report["album_before"]})
-
-    if "sync" in steps:
-        planned = sy.plan(path)
-        if planned:
-            changes, cand, before = planned
-            _journal(journal_path, {"stage": "sync", "path": str(path), "kind": kind, "before": before})
-            sy.write_tags(path, changes)
-            for field, values in changes.items():
-                res["summary"].append(f"{field}: {_labels(before.get(field))} → {_labels(values)}")
-            detail = cand["detail"]
-            res["match"] = res["match"] or f"{detail.get('name') or cand.get('name')} / {cand['singer_joined']}"
-
-    return res
+    return _tag_item(path, options, True, journal_path)
 
 
 def _journal(path: Path, entry: dict) -> None:

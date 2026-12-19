@@ -33,15 +33,6 @@ def emit(obj: dict) -> None:
         OUT.flush()
 
 
-def emit_progress(batch: Batch) -> None:
-    emit({"event": "progress", "batch": batch.raw["id"], "state": batch.raw["state"],
-          "counts": batch.raw["counts"]})
-
-
-def emit_item(batch: Batch, item: dict) -> None:
-    emit({"event": "item", "batch": batch.raw["id"], "item": item})
-
-
 class Token:
     def __init__(self) -> None:
         self.cancelled = threading.Event()
@@ -65,21 +56,21 @@ def default_out(paths: list[str]) -> str:
 
 def scan(feature: str, paths: list[str]) -> dict:
     exts = decrypt.ENCRYPTED_EXT if feature == "decrypt" else tagging.AUDIO_EXT
-    items: list[dict] = []
+    items: list[tuple[str, dict]] = []
     seen: set[str] = set()
     skipped = 0
     for raw in paths:
         path = Path(raw)
         if path.is_dir():
-            for found in sorted(path.rglob("*")):
+            for found in path.rglob("*"):
                 if not found.is_file() or found.suffix.lower() not in exts:
                     continue
                 key = str(found).lower()
                 if key in seen:
                     continue
                 seen.add(key)
-                items.append({"src": str(found), "rel": str(found.relative_to(path)),
-                              "bytes": found.stat().st_size})
+                items.append((str(found.relative_to(path)), {"src": str(found), "rel": str(found.relative_to(path)),
+                                                             "bytes": found.stat().st_size}))
         elif path.is_file():
             if path.suffix.lower() not in exts:
                 skipped += 1
@@ -88,18 +79,17 @@ def scan(feature: str, paths: list[str]) -> dict:
             if key in seen:
                 continue
             seen.add(key)
-            items.append({"src": str(path), "rel": path.name, "bytes": path.stat().st_size})
+            items.append((path.name, {"src": str(path), "rel": path.name, "bytes": path.stat().st_size}))
         else:
             skipped += 1
-    items.sort(key=lambda it: it["rel"])
-    return {"items": items, "out": default_out(paths) if paths else "", "skipped": skipped,
+    items.sort(key=lambda pair: pair[0])
+    return {"items": [it for _, it in items], "out": default_out(paths) if paths else "", "skipped": skipped,
             "exts": sorted(exts)}
 
 
 def make_items(scanned: list[dict]) -> list[dict]:
-    items = []
-    for index, entry in enumerate(scanned, 1):
-        items.append({
+    return [
+        {
             "i": index,
             "src": entry["src"],
             "rel": entry["rel"],
@@ -110,8 +100,9 @@ def make_items(scanned: list[dict]) -> list[dict]:
             "out": "",
             "summary": [],
             "match": "",
-        })
-    return items
+        }
+        for index, entry in enumerate(scanned, 1)
+    ]
 
 
 class Server:
@@ -120,47 +111,30 @@ class Server:
         self.running: str | None = None
         self.lock = threading.RLock()
 
-    # ---- 命令 -----------------------------------------------------------
+    def _batch(self, batch_id: str) -> Batch:
+        batch = Batch.load(batch_id)
+        if batch is None:
+            raise KeyError("批次不存在")
+        return batch
+
     def handle(self, cmd: str, args: dict):
         if cmd == "ping":
             return {"pong": time.time()}
         if cmd == "scan":
             return scan(args["feature"], args["paths"])
         if cmd == "create":
-            feature, mode = args["feature"], args.get("mode", "run")
-            items = make_items(args["items"])
-            options = dict(args.get("options") or {})
-            options.setdefault("workers", 4 if feature == "decrypt" else 6)
-            if feature == "decrypt":
-                options.setdefault("out", default_out([it["src"] for it in items[:1]]))
-            batch = Batch.create(feature, mode, items, options)
-            return {"batch": batch.raw, "id": batch.raw["id"]}
+            return self.create(args)
         if cmd == "list":
             return {"batches": [b.summary() for b in Batch.all()]}
         if cmd == "load":
-            batch = Batch.load(args["id"])
-            if batch is None:
-                raise KeyError("批次不存在")
-            return {"batch": batch.raw}
+            return {"batch": self._batch(args["id"]).raw}
         if cmd == "drop":
-            batch = Batch.load(args["id"])
-            if batch is not None:
-                batch.delete()
+            self._batch(args["id"]).delete()
             if self.running == args["id"]:
                 self.cancel(args["id"])
             return {"ok": True}
         if cmd == "prepare":
-            batch = Batch.load(args["id"])
-            if batch is None:
-                raise KeyError("批次不存在")
-            if self.running == batch.raw["id"]:
-                raise RuntimeError("批次正在运行")
-            batch.raw["mode"] = args.get("mode", batch.raw["mode"])
-            batch.raw["options"].update(args.get("options") or {})
-            if args.get("reset"):
-                batch.reset_states()
-            batch.save(force=True)
-            return {"batch": batch.raw}
+            return self.prepare(args)
         if cmd == "start":
             return self.start(args["id"])
         if cmd == "pause":
@@ -170,28 +144,44 @@ class Server:
             self.cancel(args["id"])
             return {"ok": True}
         if cmd == "rollback":
-            batch = Batch.load(args["id"])
-            if batch is None:
-                raise KeyError("批次不存在")
-            return tagging.rollback(batch.journal)
+            return tagging.rollback(self._batch(args["id"]).journal)
         raise KeyError(f"未知命令：{cmd}")
 
-    # ---- 运行控制 -------------------------------------------------------
+    # ---- 批次与运行控制 -------------------------------------------------
+    def create(self, args: dict) -> dict:
+        feature, mode = args["feature"], args.get("mode", "run")
+        items = make_items(args["items"])
+        options = dict(args.get("options") or {})
+        options.setdefault("workers", 4 if feature == "decrypt" else 6)
+        if feature == "decrypt":
+            options.setdefault("out", default_out([it["src"] for it in items[:1]]))
+        batch = Batch.create(feature, mode, items, options)
+        return {"batch": batch.raw, "id": batch.raw["id"]}
+
+    def prepare(self, args: dict) -> dict:
+        batch = self._batch(args["id"])
+        if self.running == batch.raw["id"]:
+            raise RuntimeError("批次正在运行")
+        batch.raw["mode"] = args.get("mode", batch.raw["mode"])
+        batch.raw["options"].update(args.get("options") or {})
+        if args.get("reset"):
+            batch.reset_states()
+        batch.save(force=True)
+        return {"batch": batch.raw}
+
     def start(self, batch_id: str) -> dict:
         with self.lock:
             if self.running:
                 raise RuntimeError("已有批次在运行，先暂停或取消它")
-            batch = Batch.load(batch_id)
-            if batch is None:
-                raise KeyError("批次不存在")
+            batch = self._batch(batch_id)
             self.running = batch_id
             self.token = Token()
             threading.Thread(target=self._run, args=(batch, self.token), daemon=True).start()
         return {"ok": True}
 
     def pause(self, batch_id: str) -> None:
-        batch = Batch.load(batch_id)
-        if batch is not None and batch.raw["state"] == "running":
+        batch = self._batch(batch_id)
+        if batch.raw["state"] == "running":
             batch.set_state("paused")
         if self.running == batch_id and self.token is not None:
             self.token.paused.set()
@@ -208,18 +198,18 @@ class Server:
             options["out"] = default_out([it["src"] for it in batch.raw["items"][:1]])
         module = decrypt if feature == "decrypt" else tagging
         workers = max(1, min(int(options.get("workers") or 4), 32))
+        pending = [it for it in batch.raw["items"] if it["state"] == "pending"]
 
         batch.set_state("running")
-        emit_progress(batch)
-
-        pending = [it for it in batch.raw["items"] if it["state"] == "pending"]
+        emit({"event": "progress", "batch": batch.raw["id"], "state": batch.raw["state"],
+              "counts": batch.raw["counts"]})
 
         def work(item: dict) -> None:
             if token.cancelled.is_set() or token.paused.is_set():
                 return
             item["state"] = "running"
             batch.item_changed(item)
-            emit_item(batch, item)
+            emit({"event": "item", "batch": batch.raw["id"], "item": item})
             started = time.time()
             try:
                 update = module.run_item(item, options, token, batch)
@@ -228,7 +218,7 @@ class Server:
             item.update(update)
             item["ms"] = int((time.time() - started) * 1000)
             batch.item_changed(item)
-            emit_item(batch, item)
+            emit({"event": "item", "batch": batch.raw["id"], "item": item})
 
         try:
             if workers == 1:
@@ -237,7 +227,7 @@ class Server:
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     list(pool.map(work, pending))
-        except Exception:  # noqa: BLE001 - 队列自身异常也要落到状态里
+        except Exception:  # noqa: BLE001 - 队列自身异常也要落进事件流
             emit({"event": "log", "line": traceback.format_exc()})
 
         if token.cancelled.is_set():
@@ -247,10 +237,22 @@ class Server:
         else:
             batch.set_state("done")
         shutil.rmtree(batch.work, ignore_errors=True)
-        emit_progress(batch)
+        emit({"event": "progress", "batch": batch.raw["id"], "state": batch.raw["state"],
+              "counts": batch.raw["counts"]})
         with self.lock:
             self.running = None
             self.token = None
+
+
+def capabilities() -> dict:
+    caps = {"um": decrypt.um_exe().exists(), "python": sys.version.split()[0], "mutagen": False, "requests": False}
+    try:
+        import mutagen  # noqa: F401
+        import requests  # noqa: F401
+        caps["mutagen"] = caps["requests"] = True
+    except ImportError as exc:
+        caps["missing"] = str(exc)
+    return caps
 
 
 def main() -> int:
@@ -264,15 +266,7 @@ def main() -> int:
     except (AttributeError, OSError):
         pass
 
-    caps = {"um": decrypt.um_exe().exists(), "python": sys.version.split()[0]}
-    try:
-        import mutagen  # noqa: F401
-        import requests  # noqa: F401
-        caps.update({"mutagen": True, "requests": True})
-    except ImportError as exc:
-        caps.update({"mutagen": False, "requests": False, "missing": str(exc)})
-    emit({"event": "ready", "caps": caps})
-
+    emit({"event": "ready", "caps": capabilities()})
     server = Server()
     for line in sys.stdin:
         line = line.strip()

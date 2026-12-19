@@ -84,34 +84,14 @@ def run_item(item: dict, options: dict, token, batch: Batch) -> dict:
     if not um.exists():
         return {"state": "failed", "note": f"缺少解密内核：{um}"}
 
-    proc = subprocess.Popen(
-        [str(um), "-i", str(src), "-o", str(tmp)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        creationflags=NO_WINDOW,
-    )
-    token.procs.add(proc)
-    try:
-        try:
-            code = proc.wait(timeout=900)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            code = -1
-            timed_out = True
-        else:
-            timed_out = False
-        log = (proc.stdout.read() or b"").decode("utf-8", "replace") if proc.stdout else ""
-    finally:
-        token.procs.discard(proc)
-
+    log = run_um(um, src, tmp, token)
     decoded = [p for p in tmp.rglob("*") if p.is_file() and magic_ok(p)]
-    if timed_out:
+    if log is None:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"state": "failed", "note": "解密超时（900s）"}
-    if code != 0 or not decoded:
+    if decoded == []:
         shutil.rmtree(tmp, ignore_errors=True)
-        tail = " ".join(log.split())[-300:]
-        return {"state": "failed", "note": f"um 退出码 {code}{'：' + tail if tail else ''}"}
+        return {"state": "failed", "note": f"um 失败：{log[-300:] or '无输出'}"}
 
     produced = []
     for dec in decoded:
@@ -123,10 +103,29 @@ def run_item(item: dict, options: dict, token, batch: Batch) -> dict:
         produced.append(dst.name)
     shutil.rmtree(tmp, ignore_errors=True)
 
+    note = " + ".join(produced)
     if options.get("remove_source"):
         try:
             src.unlink()
         except OSError:
-            return {"state": "done", "note": f"已产出 {' + '.join(produced)}，源文件被占用未能删除",
-                    "out": str(parent)}
-    return {"state": "done", "note": " + ".join(produced), "out": str(parent)}
+            note += "（源文件被占用，未能删除）"
+    return {"state": "done", "note": note, "out": str(parent)}
+
+
+def run_um(um: Path, src: Path, tmp: Path, token) -> str | None:
+    """跑一次 um.exe，返回它的输出（失败时用于报错）；超时返回 None。"""
+    proc = subprocess.Popen(
+        [str(um), "-i", str(src), "-o", str(tmp)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=NO_WINDOW,
+    )
+    token.procs.add(proc)
+    try:
+        proc.wait(timeout=900)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return None
+    finally:
+        token.procs.discard(proc)
+    return " ".join((proc.stdout.read() or b"").decode("utf-8", "replace").split()) if proc.stdout else ""

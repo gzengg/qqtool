@@ -1,5 +1,7 @@
 'use strict'
 
+// 渲染层：两个页签（解密 / 标签）共用一套 投放区 → 选项 → 进度 → 列表。
+
 const bridge = window.api
 const MAX_ROWS = 300
 const FEATURES = ['decrypt', 'tag']
@@ -8,6 +10,7 @@ const CONFIG = {
   decrypt: {
     startLabel: '开始解密',
     dropSub: '支持 QQ / 酷狗 / 酷我 / 网易云等加密格式（.mflac .mgg .qmc* .kgm .ncm .kwm …）',
+    extraButtons: '<button class="btn" data-role="pause" hidden>暂停</button><button class="btn danger" data-role="cancel" hidden>取消</button>',
     optionsHtml: `
       <label>并发 <input type="number" min="1" max="32" value="4" data-opt="workers"></label>
       <label class="grow">输出目录 <input type="text" readonly data-opt="out"><button class="btn small" data-role="pick-out">选择</button></label>
@@ -17,6 +20,7 @@ const CONFIG = {
   tag: {
     startLabel: '预览',
     dropSub: '支持 FLAC / MP3；先预览将改动的标签、封面与歌词，确认后再写入',
+    extraButtons: '<button class="btn primary" data-role="apply">写入</button><button class="btn" data-role="rollback">回滚本次</button>',
     optionsHtml: `
       <fieldset class="checks">
         <label class="check"><input type="checkbox" data-step="normalize" checked> 规范化标签</label>
@@ -73,9 +77,6 @@ function errorsText(err) {
 function buildPane(feature) {
   const root = document.getElementById(`pane-${feature}`)
   const cfg = CONFIG[feature]
-  const extra = feature === 'tag'
-    ? '<button class="btn primary" data-role="apply">写入</button><button class="btn" data-role="rollback">回滚本次</button>'
-    : '<button class="btn" data-role="pause" hidden>暂停</button><button class="btn danger" data-role="cancel" hidden>取消</button>'
 
   root.innerHTML = `
     <div class="banner" data-role="banner" hidden>
@@ -94,7 +95,7 @@ function buildPane(feature) {
     <div class="options" data-role="options">${cfg.optionsHtml}</div>
     <div class="bar">
       <button class="btn primary" data-role="start">${esc(cfg.startLabel)}</button>
-      ${extra}
+      ${cfg.extraButtons}
       <span class="hint" data-role="hint"></span>
     </div>
     <div class="progress">
@@ -121,6 +122,12 @@ function buildPane(feature) {
     pendingRender: false,
   }
   panes[feature] = pane
+  bindPane(pane)
+  return pane
+}
+
+function bindPane(pane) {
+  const { node, root } = pane
 
   // 拖放
   const zone = node.drop
@@ -147,21 +154,28 @@ function buildPane(feature) {
   if (node['pick-out']) {
     node['pick-out'].addEventListener('click', async () => {
       const out = await bridge.pickOut()
-      if (out) { node.options.querySelector('[data-opt="out"]').value = out }
+      if (out) node.options.querySelector('[data-opt="out"]').value = out
     })
   }
   node.start.addEventListener('click', () => begin(pane, pane.feature === 'tag' ? 'preview' : 'run'))
   if (node.apply) node.apply.addEventListener('click', () => begin(pane, 'apply'))
   if (node.rollback) node.rollback.addEventListener('click', () => rollback(pane))
-  if (node.pause) node.pause.addEventListener('click', () => bridge.call('pause', { id: pane.batchId }).catch((e) => toast(errorsText(e))))
-  if (node.cancel) node.cancel.addEventListener('click', () => bridge.call('cancel', { id: pane.batchId }).catch((e) => toast(errorsText(e))))
+  if (node.pause) node.pause.addEventListener('click', () => ctrl('pause', pane))
+  if (node.cancel) node.cancel.addEventListener('click', () => ctrl('cancel', pane))
   node.resume.addEventListener('click', () => resume(pane))
   node.forget.addEventListener('click', async () => {
     if (!pane.candidate) return
-    try { await bridge.call('drop', { id: pane.candidate.id }); await refreshResumable() } catch (e) { toast(errorsText(e)) }
+    try {
+      await bridge.call('drop', { id: pane.candidate.id })
+      await refreshResumable()
+    } catch (err) {
+      toast(errorsText(err))
+    }
   })
+}
 
-  return pane
+function ctrl(cmd, pane) {
+  bridge.call(cmd, { id: pane.batchId }).catch((err) => toast(errorsText(err)))
 }
 
 // ---- 选项读写 -------------------------------------------------------------
@@ -229,8 +243,8 @@ async function begin(pane, mode) {
   pane.busy = true
   try {
     if (!pane.batchId) {
-      const payload = pane.items.map((it) => ({ src: it.src, rel: it.rel, bytes: it.bytes }))
-      const created = await bridge.call('create', { feature: pane.feature, mode, items: payload, options })
+      const items = pane.items.map((it) => ({ src: it.src, rel: it.rel, bytes: it.bytes }))
+      const created = await bridge.call('create', { feature: pane.feature, mode, items, options })
       pane.batchId = created.id
       pane.items = created.batch.items
     } else {
@@ -243,7 +257,6 @@ async function begin(pane, mode) {
     pane.startedAt = Date.now()
     pane.endedAt = 0
     await bridge.call('start', { id: pane.batchId })
-    render(pane)
   } catch (err) {
     toast(errorsText(err))
   } finally {
@@ -292,17 +305,19 @@ async function refreshResumable() {
       const pane = panes[feature]
       const cand = batches.find((b) => b.feature === feature && b.resumable && b.id !== pane.batchId)
       pane.candidate = cand || null
-      if (cand) {
-        const c = cand.counts
-        const label = cand.feature === 'decrypt' ? '解密' : (cand.mode === 'apply' ? '标签写入' : '标签预览')
-        pane.node['banner-text'].textContent =
-          `上次${label}批次未完成：已完成 ${c.done + c.skipped + c.failed}/${c.total}，剩余 ${c.pending + c.running} 项`
-        pane.node.banner.hidden = false
-      } else {
+      if (!cand) {
         pane.node.banner.hidden = true
+        continue
       }
+      const c = cand.counts
+      const label = cand.feature === 'decrypt' ? '解密' : (cand.mode === 'apply' ? '标签写入' : '标签预览')
+      pane.node['banner-text'].textContent =
+        `上次${label}批次未完成：已完成 ${c.done + c.skipped + c.failed}/${c.total}，剩余 ${c.pending + c.running} 项`
+      pane.node.banner.hidden = false
     }
-  } catch { /* 后端还没就绪，忽略 */ }
+  } catch {
+    // 后端还没就绪，等 ready 事件再刷新
+  }
 }
 
 // ---- 渲染 -----------------------------------------------------------------
@@ -321,16 +336,37 @@ function counts(pane) {
   return c
 }
 
+function hintText(pane, c, tagMode) {
+  if (!c.total) return ''
+  if (pane.running) return '运行中…'
+  if (pane.state === 'paused') return `已暂停：剩余 ${c.pending} 项`
+  if (pane.state === 'cancelled') return `已取消：剩余 ${c.pending} 项未处理`
+  if (pane.state !== 'done') return `${c.total} 个文件就绪`
+  if (!tagMode) return `完成：成功 ${c.done}，跳过 ${c.skipped}，失败 ${c.failed}`
+  if (pane.mode === 'preview') {
+    return c.done > 0 ? `预览完成：${c.done} 项将改动，${c.skipped} 项无需处理` : `预览完成：无需改动（${c.skipped} 项）`
+  }
+  return `写入完成：${c.done} 项已改动${c.failed ? `，${c.failed} 项失败` : ''}`
+}
+
+function rowMeta(it, tagMode) {
+  if (it.state === 'running') return '处理中…'
+  if (it.state === 'failed') return it.note || '失败'
+  if (it.state === 'skipped') return it.note || '跳过'
+  if (!tagMode) return it.note || '完成'
+  return [...(it.summary || []), it.match ? `· ${it.match}` : ''].filter(Boolean).join('；')
+}
+
 function render(pane) {
   const c = counts(pane)
   const node = pane.node
   const tagMode = pane.feature === 'tag'
+  const hasItems = c.total > 0
   const processed = c.done + c.skipped + c.failed + c.cancelled
 
-  // 按钮可用性
-  const hasItems = c.total > 0
+  // 按钮
   node.start.disabled = !hasItems || pane.running || pane.busy
-  node.start.textContent = tagMode ? (pane.state === 'done' && pane.mode === 'preview' ? '重新预览' : '预览') : '开始解密'
+  if (tagMode) node.start.textContent = pane.state === 'done' && pane.mode === 'preview' ? '重新预览' : '预览'
   if (node.apply) {
     const previewed = tagMode && pane.mode === 'preview' && pane.state === 'done' && c.done > 0
     node.apply.disabled = !hasItems || pane.running || pane.busy || !previewed
@@ -346,39 +382,21 @@ function render(pane) {
   }
   if (node.cancel) node.cancel.hidden = !pane.running
 
-  // 提示语
-  let hint = ''
-  if (!hasItems) hint = ''
-  else if (pane.running) hint = '运行中…'
-  else if (tagMode) {
-    if (pane.state === 'done' && pane.mode === 'preview') {
-      hint = c.done > 0 ? `预览完成：${c.done} 项将改动，${c.skipped} 项无需处理` : `预览完成：无需改动（${c.skipped} 项）`
-    } else if (pane.state === 'done' && pane.mode === 'apply') {
-      hint = `写入完成：${c.done} 项已改动${c.failed ? `，${c.failed} 项失败` : ''}`
-    } else if (pane.state === 'paused') hint = `已暂停：剩余 ${c.pending} 项`
-    else if (pane.state === 'cancelled') hint = `已取消：剩余 ${c.pending} 项未处理`
-    else hint = `${c.total} 个文件就绪`
-  } else {
-    if (pane.state === 'done') hint = `完成：成功 ${c.done}，跳过 ${c.skipped}，失败 ${c.failed}`
-    else if (pane.state === 'paused') hint = `已暂停：剩余 ${c.pending} 项`
-    else if (pane.state === 'cancelled') hint = `已取消：剩余 ${c.pending} 项未处理`
-    else hint = `${c.total} 个文件就绪`
-  }
-  node.hint.textContent = hint
+  node.hint.textContent = hintText(pane, c, tagMode)
 
-  // 进度条与统计
+  // 进度与统计
   node.fill.style.width = c.total ? `${Math.round((processed / c.total) * 100)}%` : '0%'
   const elapsed = pane.startedAt ? (pane.endedAt || Date.now()) - pane.startedAt : 0
-  const speed = elapsed > 300 ? (c.bytesDone / (elapsed / 1000)) : 0
+  const speed = elapsed > 300 ? c.bytesDone / (elapsed / 1000) : 0
   const parts = [`已处理 <b>${processed}/${c.total}</b>`]
   if (c.done) parts.push(`成功 <b>${c.done}</b>`)
   if (c.skipped) parts.push(`跳过 <b>${c.skipped}</b>`)
   if (c.failed) parts.push(`失败 <b>${c.failed}</b>`)
   if (speed) parts.push(`${fmtBytes(speed)}/s`)
-  if (elapsed) parts.push(`${fmtDur(elapsed)}`)
+  if (elapsed) parts.push(fmtDur(elapsed))
   node.stats.innerHTML = c.total ? parts.join(' · ') : '等待拖入文件'
 
-  // 列表
+  // 列表：只画活动与失败（标签预览额外画将改动的条目），最多 MAX_ROWS 行
   const list = node.list
   const top = list.scrollTop
   if (!c.total) {
@@ -394,12 +412,7 @@ function render(pane) {
   visible.sort((a, b) => rank(a) - rank(b) || a.i - b.i)
   const shown = visible.slice(0, MAX_ROWS)
   const rows = shown.map((it) => {
-    let meta = ''
-    if (it.state === 'running') meta = '处理中…'
-    else if (it.state === 'failed') meta = it.note || '失败'
-    else if (it.state === 'skipped') meta = it.note || '跳过'
-    else if (tagMode) meta = [...(it.summary || []), it.match ? `· ${it.match}` : ''].filter(Boolean).join('；')
-    else meta = it.note || '完成'
+    const meta = rowMeta(it, tagMode)
     return `<div class="row ${it.state}">
         <span class="dot"></span>
         <span class="name" title="${esc(it.src)}">${esc(it.rel)}</span>
@@ -420,33 +433,31 @@ function render(pane) {
 
 // ---- 后端事件 -------------------------------------------------------------
 function paneByBatch(batchId) {
-  for (const feature of FEATURES) {
-    if (panes[feature].batchId === batchId) return panes[feature]
-  }
-  return null
+  return FEATURES.map((f) => panes[f]).find((p) => p.batchId === batchId) || null
+}
+
+function setStatus(text, cls) {
+  const chip = document.getElementById('backend-status')
+  chip.textContent = text
+  chip.className = `chip ${cls}`
 }
 
 bridge.onEvent((evt) => {
   if (evt.event === 'ready') {
-    const chip = document.getElementById('backend-status')
     const caps = evt.caps || {}
     if (caps.um && caps.mutagen && caps.requests) {
-      chip.textContent = '就绪'
-      chip.className = 'chip ok'
+      setStatus('就绪', 'ok')
     } else {
       const missing = []
       if (!caps.um) missing.push('bin/um.exe')
       if (!caps.mutagen || !caps.requests) missing.push('Python 依赖 mutagen/requests')
-      chip.textContent = `缺少：${missing.join('、')}`
-      chip.className = 'chip bad'
+      setStatus(`缺少：${missing.join('、')}`, 'bad')
     }
     refreshResumable()
     return
   }
   if (evt.event === 'fatal') {
-    const chip = document.getElementById('backend-status')
-    chip.textContent = evt.error || '后端不可用'
-    chip.className = 'chip bad'
+    setStatus(evt.error || '后端不可用', 'bad')
     toast(evt.error || '后端不可用')
     return
   }
@@ -454,17 +465,16 @@ bridge.onEvent((evt) => {
     console.error('[backend]', evt.line)
     return
   }
+  const pane = paneByBatch(evt.batch)
+  if (!pane) return
+
   if (evt.event === 'item') {
-    const pane = paneByBatch(evt.batch)
-    if (!pane) return
     const index = evt.item.i - 1
     if (index >= 0 && index < pane.items.length) pane.items[index] = evt.item
     schedule(pane)
     return
   }
   if (evt.event === 'progress') {
-    const pane = paneByBatch(evt.batch)
-    if (!pane) return
     pane.state = evt.state
     if (evt.state === 'running') {
       pane.running = true
@@ -472,7 +482,6 @@ bridge.onEvent((evt) => {
     } else {
       pane.running = false
       pane.endedAt = Date.now()
-      schedule(pane)
       refreshResumable()
     }
     schedule(pane)
@@ -490,10 +499,8 @@ const lightQuery = window.matchMedia('(prefers-color-scheme: light)')
 
 function applyTheme() {
   const mode = localStorage.getItem('theme') || 'auto'
-  const resolved = mode === 'auto' ? (lightQuery.matches ? 'light' : 'dark') : mode
-  document.documentElement.dataset.theme = resolved
-  const button = document.getElementById('theme')
-  button.textContent = THEME_LABEL[mode]
+  document.documentElement.dataset.theme = mode === 'auto' ? (lightQuery.matches ? 'light' : 'dark') : mode
+  document.getElementById('theme').textContent = THEME_LABEL[mode]
 }
 
 document.getElementById('theme').addEventListener('click', () => {
@@ -504,11 +511,11 @@ document.getElementById('theme').addEventListener('click', () => {
 lightQuery.addEventListener('change', () => {
   if ((localStorage.getItem('theme') || 'auto') === 'auto') applyTheme()
 })
-applyTheme()
 
 // ---- 初始化 ---------------------------------------------------------------
-FEATURES.forEach((feature) => buildPane(feature))
+FEATURES.forEach(buildPane)
 FEATURES.forEach((feature) => render(panes[feature]))
+applyTheme()
 
 const tabButtons = [...document.querySelectorAll('.tab[data-tab]')]
 tabButtons.forEach((tab) => {

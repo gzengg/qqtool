@@ -14,6 +14,10 @@ let backend = null
 let seq = 0
 const pending = new Map()
 
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
 function findPython() {
   for (const [cmd, args] of [['py', ['-3', '-V']], ['python', ['-V']], ['python3', ['-V']]]) {
     const probe = spawnSync(cmd, args, { windowsHide: true, encoding: 'utf8' })
@@ -75,10 +79,6 @@ function startBackend() {
   backend.on('exit', (code) => send('backend:event', { event: 'fatal', error: `后端已退出（${code}）` }))
 }
 
-function send(channel, payload) {
-  if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
-}
-
 function call(cmd, args = {}) {
   return new Promise((resolve, reject) => {
     if (!backend?.stdin?.writable) {
@@ -114,60 +114,8 @@ function createWindow() {
     if (event.level === 'error' || event.level === 'warning') console.error('[renderer]', event.message)
   })
 
-  // 自检入口：QQTOOL_SMOKE=1 时校验 preload / IPC / 渲染层是否真的接上
   if (process.env.QQTOOL_SMOKE) {
-    win.webContents.once('did-finish-load', async () => {
-      try {
-        const report = await win.webContents.executeJavaScript(`(async () => {
-          const pong = await window.api.call('ping', {})
-          const deadline = Date.now() + 4000
-          while (Date.now() < deadline && document.getElementById('backend-status').textContent === '连接中…') {
-            await new Promise((r) => setTimeout(r, 100))
-          }
-          // 主题按钮不能把页签内容切走：点 3 次后必须始终恰好 1 个 pane 可见
-          const panesVisible = []
-          for (let i = 0; i < 3; i += 1) {
-            document.getElementById('theme').click()
-            await new Promise((r) => setTimeout(r, 30))
-            panesVisible.push(document.querySelectorAll('.pane:not(.hidden)').length)
-          }
-          return {
-            pong: Boolean(pong.pong),
-            panes: document.querySelectorAll('.pane').length,
-            panesVisible,
-            drops: document.querySelectorAll('.dropzone').length,
-            tabs: document.querySelectorAll('.tab[data-tab]').length,
-            status: document.getElementById('backend-status').textContent,
-            pathFor: typeof window.api.pathFor,
-          }
-        })()`)
-        console.log('SMOKE', JSON.stringify(report))
-        if (process.env.QQTOOL_SHOT) {
-          const feature = process.env.QQTOOL_SHOT_FEATURE || 'decrypt'
-          if (process.env.QQTOOL_SHOT_DIR) {
-            await win.webContents.executeJavaScript(`document.querySelector('.tab[data-tab="${feature}"]').click()`)
-            await win.webContents.executeJavaScript(`loadPaths(panes.${feature}, [${JSON.stringify(process.env.QQTOOL_SHOT_DIR)}])`)
-            await new Promise((r) => setTimeout(r, 600))
-            if (process.env.QQTOOL_SHOT_RUN) {
-              await win.webContents.executeJavaScript(`begin(panes.${feature}, '${feature === 'tag' ? 'preview' : 'run'}')`)
-              await new Promise((r) => setTimeout(r, 3000))
-            }
-          }
-          if (process.env.QQTOOL_SHOT_THEME) {
-            await win.webContents.executeJavaScript(`document.documentElement.dataset.theme = ${JSON.stringify(process.env.QQTOOL_SHOT_THEME)}`)
-            await new Promise((r) => setTimeout(r, 200))
-          }
-          const image = await win.webContents.capturePage()
-          require('fs').writeFileSync(process.env.QQTOOL_SHOT, image.toPNG())
-        }
-        const ok = report.pong && report.panes === 2 && report.drops === 2 && report.tabs === 2 &&
-          report.pathFor === 'function' && report.panesVisible.every((n) => n === 1)
-        app.exit(ok ? 0 : 1)
-      } catch (err) {
-        console.error('SMOKE FAIL', err)
-        app.exit(1)
-      }
-    })
+    win.webContents.once('did-finish-load', () => require('./electron-smoke.js').runSmoke(win, ROOT))
   }
 }
 
@@ -207,6 +155,6 @@ app.on('before-quit', () => {
   try {
     backend?.kill()
   } catch {
-    /* 已退出 */
+    // 后端已退出
   }
 })
