@@ -99,6 +99,7 @@ function createWindow() {
     minHeight: 560,
     backgroundColor: '#0f1115',
     title: 'qqtool',
+    icon: path.join(ROOT, 'renderer', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(ROOT, 'preload.js'),
