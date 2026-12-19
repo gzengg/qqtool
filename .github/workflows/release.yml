@@ -48,7 +48,7 @@ jobs:
           cd dist/out
           rm -f SHA256SUMS.txt
           for f in qqtool-*.exe; do
-            sha256sum "$f" | awk '{print toupper($1)"  "$2}' >> SHA256SUMS.txt
+            sha256sum "$f" | awk '{gsub(/^\*/,"",$2); print toupper($1)"  "$2}' >> SHA256SUMS.txt
           done
           cat SHA256SUMS.txt
 
