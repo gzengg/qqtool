@@ -12,6 +12,14 @@
 
 > 未做代码签名，Windows 可能提示「未知发布者」。用 U 盘 / 局域网 / 聊天工具传过去的文件一般不会有提示；从浏览器下载被拦时点「更多信息 → 仍要运行」，或在文件属性里勾「解除锁定」。
 
+## 托盘
+
+关闭窗口只是隐藏到系统托盘，正在跑的批次继续在后台跑：
+
+- 单击 / 双击托盘图标：恢复主窗口
+- 右键：显示主窗口 / 退出 qqtool（只有这个才是真正的退出）
+- 首次关窗口会弹一条系统通知提醒还在后台运行
+
 ## 两个功能
 
 ### 解密
@@ -67,6 +75,15 @@ npm run build:exe
 
 > 首次安装 Electron 二进制时如果卡在 GitHub，设置镜像：`set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`
 
+### 自动发布（GitHub Actions）
+
+`.github/workflows/release.yml`：
+
+- 推 `v*` tag → Windows runner 上构建后端 exe + 便携 exe，生成 `SHA256SUMS.txt`，上传到同名 Release（已存在则覆盖附件）
+- 手动 `workflow_dispatch` → 只构建并把 exe 作为 Actions artifact 留档，不动 Release
+
+发版流程：改 `package.json` 版本号并提交 → `git tag vX.Y.Z && git push origin vX.Y.Z`。
+
 ## 自检
 
 ```bash
@@ -82,7 +99,7 @@ QQTOOL_SMOKE=1 npx electron .
 ## 目录
 
 ```
-main.js / preload.js      Electron 壳：窗口、后端生命周期、IPC、目录选择
+main.js / preload.js      Electron 壳：窗口、托盘、后端生命周期、IPC、目录选择
 electron-smoke.js         渲染层自检（仅 QQTOOL_SMOKE 时加载）
 renderer/                 界面：原生 HTML/CSS/JS，无构建步骤
 backend/main.py           stdio JSONL 协议 + 批次队列
@@ -91,9 +108,12 @@ backend/tagging.py        标签预览 / 写入 / 回滚
 backend/media/            标签三件套（来自 QQMusicDownload，只调用纯函数）
 backend/store.py          批次状态落盘
 backend/selftest.py       后端自检
+backend/qqtool-backend.spec  PyInstaller 打包配置
 bin/um.exe                解密内核（unlock-music CLI v0.2.0-beta.2）
 build/                    应用图标（icon.html 是图形源）
+scripts/run.cmd           开发态一键启动 / 自检 / 打包
 docs/                     ADR、术语表、图标说明、截图
+.github/workflows/        release.yml（tag 触发构建 + 发布）
 ```
 
 设计取舍见 [`docs/adr/0001-electron-python-split.md`](docs/adr/0001-electron-python-split.md)，领域术语见 [`GLOSSARY.md`](GLOSSARY.md)。

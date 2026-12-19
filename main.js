@@ -1,6 +1,6 @@
 'use strict'
 
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, Notification, nativeImage } = require('electron')
 const { spawn, spawnSync } = require('child_process')
 const fs = require('fs')
 const path = require('path')
@@ -10,8 +10,10 @@ const ROOT = __dirname
 const BACKEND = path.join(ROOT, 'backend', 'main.py')
 
 let win = null
+let tray = null
 let backend = null
 let seq = 0
+let quitting = false
 const pending = new Map()
 
 function send(channel, payload) {
@@ -91,6 +93,29 @@ function call(cmd, args = {}) {
   })
 }
 
+function showWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+// 托盘：关窗口只隐藏，后台批次继续跑；右键菜单里才是真正的退出
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'renderer', 'tray.png')))
+  tray.setToolTip('qqtool')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '显示主窗口', click: showWindow },
+    { type: 'separator' },
+    { label: '退出 qqtool', click: () => { quitting = true; app.quit() } },
+  ]))
+  tray.on('click', showWindow)
+  tray.on('double-click', showWindow)
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1080,
@@ -109,6 +134,16 @@ function createWindow() {
     },
   })
   win.loadFile(path.join(ROOT, 'renderer', 'index.html'))
+
+  win.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    win.hide()
+    if (!createTray.notified && Notification.isSupported()) {
+      createTray.notified = true
+      new Notification({ title: 'qqtool 仍在后台运行', body: '点击托盘图标恢复窗口；右键可退出。' }).show()
+    }
+  })
 
   win.webContents.on('console-message', (event) => {
     if (event.level === 'error' || event.level === 'warning') console.error('[renderer]', event.message)
@@ -141,17 +176,21 @@ app.whenReady().then(() => {
 
   startBackend()
   createWindow()
+  if (!process.env.QQTOOL_SMOKE) createTray()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    else showWindow()
   })
 })
 
 app.on('window-all-closed', () => {
-  app.quit()
+  // 有托盘时窗口关闭＝隐藏，不会走到这里；无托盘（smoke 等）时正常退出
+  if (!tray) app.quit()
 })
 
 app.on('before-quit', () => {
+  quitting = true
   try {
     backend?.kill()
   } catch {

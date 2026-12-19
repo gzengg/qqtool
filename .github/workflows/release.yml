@@ -1,0 +1,70 @@
+name: build-release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: |
+          npm ci
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pyinstaller
+
+      - name: 构建后端 exe
+        run: python -m PyInstaller --noconfirm --clean --distpath dist/backend --workpath dist/build backend/qqtool-backend.spec
+
+      - name: 对齐版本号（tag v1.2.3 → package.json 1.2.3）
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+
+      - name: 打包便携 exe
+        run: npx electron-builder --win portable
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: 生成 SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist/out
+          rm -f SHA256SUMS.txt
+          for f in qqtool-*.exe; do
+            sha256sum "$f" | awk '{print toupper($1)"  "$2}' >> SHA256SUMS.txt
+          done
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qqtool-windows
+          path: |
+            dist/out/qqtool-*.exe
+            dist/out/SHA256SUMS.txt
+
+      - name: 发布到 Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "qqtool $GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/out/qqtool-*.exe dist/out/SHA256SUMS.txt --clobber
