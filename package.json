@@ -1,6 +1,6 @@
 {
   "name": "qqtool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "本地音乐工具：解密 + 标签（拖入即处理，断点续跑）",
   "author": "qqtool",
