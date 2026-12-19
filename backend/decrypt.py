@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from store import Batch
@@ -22,7 +23,18 @@ ENCRYPTED_EXT = {
 MEDIA_EXT = {".flac", ".mp3", ".ogg", ".m4a", ".aac", ".wav", ".ape", ".wma", ".opus"}
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-UM = Path(__file__).resolve().parent.parent / "bin" / "um.exe"
+
+
+def um_exe() -> Path:
+    """解密内核位置：优先 Electron 注入的 QQTOOL_UM，其次按开发态/打包态目录推断。"""
+    override = os.environ.get("QQTOOL_UM")
+    if override:
+        return Path(override)
+    here = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+    for candidate in (here / "um.exe", here.parent / "bin" / "um.exe"):
+        if candidate.exists():
+            return candidate
+    return here.parent / "bin" / "um.exe"
 
 
 def magic_ok(path: Path) -> bool:
@@ -68,11 +80,12 @@ def run_item(item: dict, options: dict, token, batch: Batch) -> dict:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True, exist_ok=True)
 
-    if not UM.exists():
-        return {"state": "failed", "note": f"缺少解密内核：{UM}"}
+    um = um_exe()
+    if not um.exists():
+        return {"state": "failed", "note": f"缺少解密内核：{um}"}
 
     proc = subprocess.Popen(
-        [str(UM), "-i", str(src), "-o", str(tmp)],
+        [str(um), "-i", str(src), "-o", str(tmp)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         creationflags=NO_WINDOW,

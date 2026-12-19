@@ -3,11 +3,46 @@
   "version": "0.1.0",
   "private": true,
   "description": "本地音乐工具：解密 + 标签（拖入即处理，断点续跑）",
+  "author": "qqtool",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "build:backend": "py -m PyInstaller --noconfirm --clean --onefile --name qqtool-backend --distpath dist/backend --workpath dist/build --specpath dist --paths backend --paths backend/media backend/main.py",
+    "build:exe": "npm run build:backend && electron-builder --win portable"
   },
   "devDependencies": {
-    "electron": "^38.0.0"
+    "electron": "^38.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "local.qqtool",
+    "productName": "qqtool",
+    "directories": {
+      "output": "dist/out"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      },
+      {
+        "from": "dist/backend",
+        "to": "backend"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ]
+    },
+    "portable": {
+      "artifactName": "qqtool-${version}.exe"
+    }
   }
 }

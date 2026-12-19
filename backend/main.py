@@ -264,7 +264,7 @@ def main() -> int:
     except (AttributeError, OSError):
         pass
 
-    caps = {"um": decrypt.UM.exists(), "python": sys.version.split()[0]}
+    caps = {"um": decrypt.um_exe().exists(), "python": sys.version.split()[0]}
     try:
         import mutagen  # noqa: F401
         import requests  # noqa: F401

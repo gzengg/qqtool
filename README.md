@@ -64,6 +64,16 @@ backend/selftest.py      自检脚本
 bin/um.exe               解密内核
 ```
 
+## 打包
+
+```bash
+npm run build:exe   # → dist/out/qqtool-0.1.0.exe（免安装单文件，约 106 MB）
+```
+
+两步：`build:backend` 用 PyInstaller 把 Python 后端打成 `dist/backend/qqtool-backend.exe`（含 mutagen / requests / 三个标签模块），`electron-builder --win portable` 再把它和 `bin/um.exe` 打进 `resources/`。
+
+打包产物在别人机器上**不需要 Python**：主进程检测到 `app.isPackaged` 就直接跑 `resources/backend/qqtool-backend.exe`，并通过 `QQTOOL_UM` 指向 `resources/bin/um.exe`。
+
 ## 自检
 
 ```bash

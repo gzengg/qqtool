@@ -2,6 +2,7 @@
 
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron')
 const { spawn, spawnSync } = require('child_process')
+const fs = require('fs')
 const path = require('path')
 const readline = require('readline')
 
@@ -21,16 +22,37 @@ function findPython() {
   return null
 }
 
-function startBackend() {
+// 打包态跑 resources/backend 里的独立后端；开发态直接跑 Python 脚本
+function backendSpec() {
+  if (app.isPackaged) {
+    const dir = path.join(process.resourcesPath, 'backend')
+    const exe = path.join(dir, process.platform === 'win32' ? 'qqtool-backend.exe' : 'qqtool-backend')
+    return { cmd: exe, args: [], cwd: dir, um: path.join(process.resourcesPath, 'bin', 'um.exe') }
+  }
   const python = findPython()
-  if (!python) {
+  if (!python) return null
+  return {
+    cmd: python.cmd,
+    args: [...python.prefix, BACKEND],
+    cwd: path.join(ROOT, 'backend'),
+    um: path.join(ROOT, 'bin', 'um.exe'),
+  }
+}
+
+function startBackend() {
+  const spec = backendSpec()
+  if (!spec) {
     send('backend:event', { event: 'fatal', error: '找不到 Python（需要 3.10+，安装时勾选 py 启动器）' })
     return
   }
-  backend = spawn(python.cmd, [...python.prefix, BACKEND], {
-    cwd: path.join(ROOT, 'backend'),
+  if (path.isAbsolute(spec.cmd) && !fs.existsSync(spec.cmd)) {
+    send('backend:event', { event: 'fatal', error: `后端程序缺失：${spec.cmd}` })
+    return
+  }
+  backend = spawn(spec.cmd, spec.args, {
+    cwd: spec.cwd,
     windowsHide: true,
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', QQTOOL_UM: spec.um },
   })
 
   readline.createInterface({ input: backend.stdout }).on('line', (line) => {
@@ -101,9 +123,17 @@ function createWindow() {
           while (Date.now() < deadline && document.getElementById('backend-status').textContent === '连接中…') {
             await new Promise((r) => setTimeout(r, 100))
           }
+          // 主题按钮不能把页签内容切走：点 3 次后必须始终恰好 1 个 pane 可见
+          const panesVisible = []
+          for (let i = 0; i < 3; i += 1) {
+            document.getElementById('theme').click()
+            await new Promise((r) => setTimeout(r, 30))
+            panesVisible.push(document.querySelectorAll('.pane:not(.hidden)').length)
+          }
           return {
             pong: Boolean(pong.pong),
             panes: document.querySelectorAll('.pane').length,
+            panesVisible,
             drops: document.querySelectorAll('.dropzone').length,
             tabs: document.querySelectorAll('.tab[data-tab]').length,
             status: document.getElementById('backend-status').textContent,
@@ -129,7 +159,8 @@ function createWindow() {
           const image = await win.webContents.capturePage()
           require('fs').writeFileSync(process.env.QQTOOL_SHOT, image.toPNG())
         }
-        const ok = report.pong && report.panes === 2 && report.drops === 2 && report.tabs === 2 && report.pathFor === 'function'
+        const ok = report.pong && report.panes === 2 && report.drops === 2 && report.tabs === 2 &&
+          report.pathFor === 'function' && report.panesVisible.every((n) => n === 1)
         app.exit(ok ? 0 : 1)
       } catch (err) {
         console.error('SMOKE FAIL', err)

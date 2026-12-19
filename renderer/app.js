@@ -510,9 +510,10 @@ applyTheme()
 FEATURES.forEach((feature) => buildPane(feature))
 FEATURES.forEach((feature) => render(panes[feature]))
 
-document.querySelectorAll('.tab').forEach((tab) => {
+const tabButtons = [...document.querySelectorAll('.tab[data-tab]')]
+tabButtons.forEach((tab) => {
   tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab))
+    tabButtons.forEach((t) => t.classList.toggle('active', t === tab))
     FEATURES.forEach((feature) => {
       document.getElementById(`pane-${feature}`).classList.toggle('hidden', feature !== tab.dataset.tab)
     })
