@@ -1,0 +1,13 @@
+{
+  "name": "qqtool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "本地音乐工具：解密 + 标签（拖入即处理，断点续跑）",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^38.0.0"
+  }
+}

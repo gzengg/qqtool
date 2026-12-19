@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+  <title>qqtool</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="logo"></span>qqtool</div>
+      <nav class="tabs">
+        <button class="tab active" data-tab="decrypt">解密</button>
+        <button class="tab" data-tab="tag">标签</button>
+      </nav>
+      <div class="spacer"></div>
+      <button class="tab" id="theme" title="切换主题">自动</button>
+      <div class="chip" id="backend-status">连接中…</div>
+    </header>
+    <main>
+      <section class="pane" id="pane-decrypt"></section>
+      <section class="pane hidden" id="pane-tag"></section>
+    </main>
+  </div>
+  <div class="toast" id="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
